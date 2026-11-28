@@ -38,30 +38,43 @@ extract_rom_archive() {
   rm -rf "$tmp_dir" "$out_dir"
   mkdir -p "$tmp_dir" "$out_dir"
 
-  log "Unpacking archive: ${archive}"
-  if [[ "$archive" == *.tgz || "$archive" == *.tar.gz ]]; then
-    tar -xzf "$archive" -C "$tmp_dir"
-    find "$tmp_dir" -type f -name '*.img' -exec mv -f {} "$out_dir/" \;
+  local ftype
+  ftype="$(file -b "$archive" 2>/dev/null || true)"
+  log "Unpacking archive: ${archive} (${ftype})"
+
+  if echo "$ftype" | grep -qiE "gzip|tar archive|XZ compressed|bzip2|Zstandard" || [[ "$archive" == *.tgz || "$archive" == *.tar.gz || "$archive" == *.tar.tgz || "$archive" == *.tar ]]; then
+    if ! tar -xf "$archive" -C "$tmp_dir" 2>/dev/null; then
+      warn "tar -xf failed; falling back to 7z extraction..."
+      7z x -y -o"$tmp_dir" "$archive" >/dev/null
+    fi
+    # Handle double-wrapped archives (e.g. .tar.tgz containing an inner .tar)
+    for inner_tar in "${tmp_dir}"/*.tar; do
+      [ -e "$inner_tar" ] || continue
+      log "Extracting nested tarball: $(basename "$inner_tar")..."
+      tar -xf "$inner_tar" -C "$tmp_dir"
+      rm -f "$inner_tar"
+    done
   else
     unzip -q -o "$archive" -d "$tmp_dir" || 7z x -y -o"$tmp_dir" "$archive" >/dev/null
-    if [ -f "${tmp_dir}/payload.bin" ]; then
-      log "Extracting payload.bin..."
-      payload-dumper-go -c "$(nproc)" -o "$out_dir" "${tmp_dir}/payload.bin"
-    else
-      find "$tmp_dir" -type f -name '*.img' -exec mv -f {} "$out_dir/" \;
-      # Handle brotli-compressed .new.dat.br images if present
-      for br in "${tmp_dir}"/*.new.dat.br; do
-        [ -e "$br" ] || continue
-        local part
-        part="$(basename "$br" .new.dat.br)"
-        log "Decompressing ${part}.new.dat.br..."
-        brotli -d "$br" -o "${tmp_dir}/${part}.new.dat"
-        if [ -f "${UPSTREAM_DIR}/BrinaOS/bin/sdat2img.py" ]; then
-          python3 "${UPSTREAM_DIR}/BrinaOS/bin/sdat2img.py" \
-            "${tmp_dir}/${part}.transfer.list" "${tmp_dir}/${part}.new.dat" "${out_dir}/${part}.img"
-        fi
-      done
-    fi
+  fi
+
+  if [ -f "${tmp_dir}/payload.bin" ]; then
+    log "Extracting payload.bin..."
+    payload-dumper-go -c "$(nproc)" -o "$out_dir" "${tmp_dir}/payload.bin"
+  else
+    find "$tmp_dir" -type f -name '*.img' -exec mv -f {} "$out_dir/" \;
+    # Handle brotli-compressed .new.dat.br images if present
+    for br in "${tmp_dir}"/*.new.dat.br; do
+      [ -e "$br" ] || continue
+      local part
+      part="$(basename "$br" .new.dat.br)"
+      log "Decompressing ${part}.new.dat.br..."
+      brotli -d "$br" -o "${tmp_dir}/${part}.new.dat"
+      if [ -f "${UPSTREAM_DIR}/BrinaOS/bin/sdat2img.py" ]; then
+        python3 "${UPSTREAM_DIR}/BrinaOS/bin/sdat2img.py" \
+          "${tmp_dir}/${part}.transfer.list" "${tmp_dir}/${part}.new.dat" "${out_dir}/${part}.img"
+      fi
+    done
   fi
 
   unpack_super_if_present "$out_dir"
